@@ -1,0 +1,12 @@
+[package]
+name = "rs7-simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+rs7-domain = { path = "../rs7-domain" }
+rs7-protocol = { path = "../rs7-protocol" }
+rs7-transport = { path = "../rs7-transport" }
+tokio.workspace = true

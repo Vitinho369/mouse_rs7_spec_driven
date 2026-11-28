@@ -1,0 +1,19 @@
+[package]
+name = "rs7-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+rs7-config = { path = "../rs7-config" }
+rs7-domain = { path = "../rs7-domain" }
+rs7-protocol = { path = "../rs7-protocol" }
+rs7-transport = { path = "../rs7-transport" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rs7-simulator = { path = "../rs7-simulator" }

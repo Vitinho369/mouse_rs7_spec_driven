@@ -1,0 +1,26 @@
+[package]
+name = "rs7-tauri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rs7_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+rs7-adapter-ble = { path = "../crates/rs7-adapter-ble" }
+rs7-adapter-hid = { path = "../crates/rs7-adapter-hid" }
+rs7-app = { path = "../crates/rs7-app" }
+rs7-config = { path = "../crates/rs7-config" }
+rs7-domain = { path = "../crates/rs7-domain" }
+rs7-protocol = { path = "../crates/rs7-protocol" }
+rs7-simulator = { path = "../crates/rs7-simulator" }
+rs7-transport = { path = "../crates/rs7-transport" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tokio.workspace = true

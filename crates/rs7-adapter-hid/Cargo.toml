@@ -1,0 +1,12 @@
+[package]
+name = "rs7-adapter-hid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+hidapi.workspace = true
+rs7-domain = { path = "../rs7-domain" }
+rs7-transport = { path = "../rs7-transport" }
+tokio.workspace = true

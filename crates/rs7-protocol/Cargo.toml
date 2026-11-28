@@ -1,0 +1,10 @@
+[package]
+name = "rs7-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rs7-domain = { path = "../rs7-domain" }
+serde.workspace = true
+thiserror.workspace = true

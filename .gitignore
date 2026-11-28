@@ -1,0 +1,32 @@
+# Rust & Cargo
+/target/
+**/*.rs.bk
+**/*.rlib
+**/*.prof*
+Cargo.lock
+
+# Node.js / TypeScript / Frontend
+node_modules/
+frontend/dist/
+frontend/build/
+*.log
+npm-debug.log*
+.env*
+
+# Tauri / Packaging
+src-tauri/target/
+src-tauri/gen/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+.idea/
+.vscode/
+
+# Reverse Engineering local captures & private binaries (never commit proprietary binaries/dumps)
+docs/re/captures/*.pcapng
+docs/re/binaries/
+*.exe
+*.dll

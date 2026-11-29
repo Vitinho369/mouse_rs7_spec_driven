@@ -16,4 +16,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+rs7-adapter-hid = { path = "../rs7-adapter-hid" }
 rs7-simulator = { path = "../rs7-simulator" }

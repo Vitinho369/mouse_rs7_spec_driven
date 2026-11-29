@@ -6,19 +6,55 @@
 
 pub mod commands;
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rs7_adapter_ble as _; // Composition hook reserved for `T032` once Phase 2 `T012` confirms BLE GATT.
-use rs7_adapter_hid::{HidAdapter, HidEndpointConfig};
+use rs7_adapter_hid::{discover_rs7_transports, HidAdapter, HidEndpointConfig};
 use rs7_app::{ApplicationService, PacketInspector, SimulationFaultDto};
 use rs7_config::LocalProfileRepository;
-use rs7_protocol::SimulatedProtocolCodec;
+use rs7_protocol::{ProtocolCapabilityMatrix, Rs7ProtocolCodec, SimulatedProtocolCodec};
 use rs7_simulator::{SharedSimulatedTransport, SimulatedDeviceTransport, SimulationFault};
 use rs7_transport::DeviceTransport;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Mutex;
 
 /// Managed application service wrapper stored in Tauri state.
 pub struct ManagedService(pub Arc<ApplicationService>);
+
+/// Coordinates automatic connection to newly attached real hardware without fighting manual disconnect.
+#[derive(Default)]
+pub struct AutoConnectState {
+    suppressed_by_user: Mutex<bool>,
+    last_real_ids: Mutex<HashSet<String>>,
+}
+
+impl AutoConnectState {
+    /// Marks whether user explicitly requested disconnection of currently attached hardware.
+    pub async fn set_suppressed(&self, suppressed: bool) {
+        *self.suppressed_by_user.lock().await = suppressed;
+    }
+
+    async fn should_auto_connect(&self, current_real_ids: &HashSet<String>) -> bool {
+        let mut last_ids = self.last_real_ids.lock().await;
+        let mut suppressed = self.suppressed_by_user.lock().await;
+
+        if current_real_ids.is_empty() {
+            last_ids.clear();
+            *suppressed = false;
+            return false;
+        }
+
+        let has_newly_attached = current_real_ids.iter().any(|id| !last_ids.contains(id));
+        if has_newly_attached {
+            *suppressed = false;
+        }
+        *last_ids = current_real_ids.clone();
+
+        !*suppressed
+    }
+}
 
 /// Managed handle to simulated transports enabling runtime fault injection (`set_simulation_fault`)
 /// without introducing any `rs7-simulator` dependency into `rs7-app`.
@@ -89,9 +125,11 @@ pub fn compose_desktop_backend(
     SimulationRegistry,
 ) {
     let inspector = Arc::new(PacketInspector::default());
-    let codec = Arc::new(SimulatedProtocolCodec::default());
-    let service = Arc::new(ApplicationService::with_components(
-        codec,
+    let sim_codec = Arc::new(SimulatedProtocolCodec::default());
+    let real_codec = Arc::new(Rs7ProtocolCodec::default());
+    let service = Arc::new(ApplicationService::with_real_and_sim_components(
+        sim_codec,
+        Some(real_codec),
         Arc::clone(&inspector),
         repository,
     ));
@@ -99,10 +137,23 @@ pub fn compose_desktop_backend(
     (service, inspector, registry)
 }
 
-async fn register_initial_transports(service: &ApplicationService, registry: &SimulationRegistry) {
+async fn register_simulated_transports(
+    service: &ApplicationService,
+    registry: &SimulationRegistry,
+) {
     for transport in registry.as_transports() {
         service.register_transport(transport).await;
     }
+}
+
+async fn register_initial_transports(service: &ApplicationService, registry: &SimulationRegistry) {
+    let caps = ProtocolCapabilityMatrix::rs7_verified_24g().wireless_24g;
+    if let Ok(real_transports) = discover_rs7_transports(&caps) {
+        for transport in real_transports {
+            service.register_transport(transport).await;
+        }
+    }
+    register_simulated_transports(service, registry).await;
 }
 
 fn spawn_event_bridges(
@@ -144,6 +195,45 @@ fn spawn_event_bridges(
     });
 }
 
+/// Automatically connects to real hardware when attached and not suppressed by manual disconnect.
+pub async fn try_auto_connect_real_hardware(
+    service: &ApplicationService,
+    auto_state: &AutoConnectState,
+) -> bool {
+    let Ok(real_devices) = service.scan_devices(false).await else {
+        return false;
+    };
+    let current_ids: HashSet<String> = real_devices.into_iter().map(|d| d.device_id).collect();
+    if !auto_state.should_auto_connect(&current_ids).await {
+        return false;
+    }
+    if service.device_manager().is_connected().await {
+        return false;
+    }
+    service.connect_device(None).await.is_ok()
+}
+
+fn spawn_hotplug_watcher(service: Arc<ApplicationService>, auto_state: Arc<AutoConnectState>) {
+    tauri::async_runtime::spawn(async move {
+        let caps = ProtocolCapabilityMatrix::rs7_verified_24g().wireless_24g;
+        let _ = try_auto_connect_real_hardware(&service, &auto_state).await;
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if service.device_manager().is_connected().await {
+                continue;
+            }
+            if let Ok(real_transports) = discover_rs7_transports(&caps) {
+                service
+                    .device_manager()
+                    .refresh_real_transports(real_transports)
+                    .await;
+            }
+            let _ = try_auto_connect_real_hardware(&service, &auto_state).await;
+        }
+    });
+}
+
 /// Runs the Tauri desktop application shell with managed `ApplicationService` and IPC handlers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -152,14 +242,19 @@ pub fn run() {
     tauri::async_runtime::block_on(register_initial_transports(&service, &registry));
 
     let managed = ManagedService(Arc::clone(&service));
+    let auto_state = Arc::new(AutoConnectState::default());
     let bridge_service = Arc::clone(&service);
     let bridge_inspector = Arc::clone(&inspector);
+    let hotplug_service = Arc::clone(&service);
+    let hotplug_state = Arc::clone(&auto_state);
 
     tauri::Builder::default()
         .manage(managed)
+        .manage(auto_state)
         .manage(registry)
         .setup(move |app| {
             spawn_event_bridges(app.handle().clone(), bridge_service, bridge_inspector);
+            spawn_hotplug_watcher(hotplug_service, hotplug_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -200,7 +295,7 @@ mod tests {
     #[tokio::test]
     async fn composition_root_wires_simulated_transports_and_inspector() {
         let (service, _inspector, registry) = compose_desktop_backend(None);
-        register_initial_transports(&service, &registry).await;
+        register_simulated_transports(&service, &registry).await;
 
         let all = service
             .scan_devices(true)
@@ -229,7 +324,7 @@ mod tests {
         let repo = LocalProfileRepository::new(dir.join("active.json"));
 
         let (service, inspector, registry) = compose_desktop_backend(Some(repo));
-        register_initial_transports(&service, &registry).await;
+        register_simulated_transports(&service, &registry).await;
 
         let mut pkt_rx = inspector.subscribe();
         let snap = service
@@ -360,5 +455,70 @@ mod tests {
         assert_eq!(xml_err.code, rs7_app::ApiErrorCode::UnimplementedInMode);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auto_connect_skips_simulator_and_connects_real_hardware_respecting_suppression() {
+        let (service, _inspector, registry) = compose_desktop_backend(None);
+        register_simulated_transports(&service, &registry).await;
+        let auto_state = AutoConnectState::default();
+
+        // Simulator-only pool must NOT auto-connect silently
+        assert!(!try_auto_connect_real_hardware(&service, &auto_state).await);
+        assert!(!service.device_manager().is_connected().await);
+
+        // Register a non-simulated HID endpoint (SimulatedDeviceTransport wrapped with hid:// id)
+        struct MockRealHid(SimulatedDeviceTransport, rs7_domain::DeviceDescriptor);
+        #[async_trait::async_trait]
+        impl DeviceTransport for MockRealHid {
+            fn descriptor(&self) -> &rs7_domain::DeviceDescriptor {
+                &self.1
+            }
+            fn capabilities(&self) -> &rs7_domain::TransportCapabilities {
+                &self.1.capabilities
+            }
+            async fn open(&mut self) -> Result<(), rs7_domain::TransportError> {
+                self.0.open().await
+            }
+            async fn close(&mut self) -> Result<(), rs7_domain::TransportError> {
+                self.0.close().await
+            }
+            fn is_open(&self) -> bool {
+                self.0.is_open()
+            }
+            async fn send_packet(&self, frame: &[u8]) -> Result<(), rs7_domain::TransportError> {
+                self.0.send_packet(frame).await
+            }
+            async fn transceive(
+                &self,
+                frame: &[u8],
+                timeout_ms: u64,
+            ) -> Result<Vec<u8>, rs7_domain::TransportError> {
+                self.0.transceive(frame, timeout_ms).await
+            }
+            fn subscribe_notifications(&self) -> rs7_transport::NotificationReceiver {
+                self.0.subscribe_notifications()
+            }
+        }
+
+        let sim = SimulatedDeviceTransport::new_wireless_24g();
+        let mut real_desc = sim.descriptor().clone();
+        real_desc.device_id = "hid://rs7-24g/MOCK_AUTO".to_string();
+        service
+            .register_transport(Box::new(MockRealHid(sim, real_desc)))
+            .await;
+
+        assert!(try_auto_connect_real_hardware(&service, &auto_state).await);
+        let session = service.session_state().await.session;
+        assert_eq!(
+            session.descriptor.expect("real descriptor").device_id,
+            "hid://rs7-24g/MOCK_AUTO"
+        );
+
+        // Manual disconnect suppresses auto-reconnect until device is unplugged
+        service.disconnect_device().await.expect("disconnect");
+        auto_state.set_suppressed(true).await;
+        assert!(!try_auto_connect_real_hardware(&service, &auto_state).await);
+        assert!(!service.device_manager().is_connected().await);
     }
 }

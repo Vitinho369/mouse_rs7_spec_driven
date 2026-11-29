@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use rs7_app::{
     ApiErrorCode, ApiResponse, AppSessionStateDto, DeviceDescriptorDto, DeviceSessionSnapshotDto,
     SimulationFaultDto,
@@ -6,7 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::{into_response, IpcResult};
-use crate::{ManagedService, SimulationRegistry};
+use crate::{AutoConnectState, ManagedService, SimulationRegistry};
 
 /// Response payload for `disconnect_device`.
 #[derive(Debug, Clone, Serialize)]
@@ -28,15 +30,25 @@ pub async fn scan_devices(
     service: State<'_, ManagedService>,
     include_simulated: bool,
 ) -> IpcResult<Vec<DeviceDescriptorDto>> {
+    let caps = rs7_protocol::ProtocolCapabilityMatrix::rs7_verified_24g().wireless_24g;
+    if let Ok(real_transports) = rs7_adapter_hid::discover_rs7_transports(&caps) {
+        service
+            .0
+            .device_manager()
+            .refresh_real_transports(real_transports)
+            .await;
+    }
     into_response(service.0.scan_devices(include_simulated).await)
 }
 
-/// Connects to a specific `device_id` or picks highest-priority transport (`USB > 2.4G > BLE`) (`T035`).
+/// Connects to a specific `device_id` or picks highest-priority transport (`Hardware > USB > 2.4G > BLE`) (`T035`).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn connect_device(
     service: State<'_, ManagedService>,
+    auto_connect: State<'_, Arc<AutoConnectState>>,
     device_id: Option<String>,
 ) -> IpcResult<DeviceSessionSnapshotDto> {
+    auto_connect.set_suppressed(false).await;
     into_response(service.0.connect_device(device_id.as_deref()).await)
 }
 
@@ -44,7 +56,9 @@ pub async fn connect_device(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn disconnect_device(
     service: State<'_, ManagedService>,
+    auto_connect: State<'_, Arc<AutoConnectState>>,
 ) -> IpcResult<DisconnectOutcomeDto> {
+    auto_connect.set_suppressed(true).await;
     into_response(
         service
             .0

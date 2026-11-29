@@ -1,7 +1,12 @@
 //! Cross-platform HID adapter (USB and 2.4 GHz wireless) backed by `hidapi`.
-//!
-//! Hardware-specific RS7 VID/PID selection and report formats remain isolated
-//! for `T031` once Phase 2 reverse engineering confirms descriptors.
+
+pub mod rs7_hid;
+
+pub use rs7_hid::{
+    discover_rs7_endpoints, discover_rs7_transports, filter_rs7_endpoints, RawHidDeviceCandidate,
+    RS7_24G_PRODUCT_ID, RS7_24G_REPORT_SIZE, RS7_24G_VENDOR_ID, RS7_VENDOR_USAGE,
+    RS7_VENDOR_USAGE_PAGE,
+};
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +92,28 @@ impl HidAdapter {
     }
 }
 
+fn read_single_report(
+    device: &HidDevice,
+    report_size: usize,
+    timeout_ms: i32,
+) -> Result<Vec<u8>, TransportError> {
+    let mut buf = vec![0u8; report_size + 1];
+    match device.read_timeout(&mut buf, timeout_ms) {
+        Ok(0) => Err(TransportError::Timeout {
+            operation: "hid_read".to_string(),
+        }),
+        Ok(n) => {
+            if n == report_size + 1 && buf[0] == 0x00 {
+                Ok(buf[1..].to_vec())
+            } else {
+                buf.truncate(n);
+                Ok(buf)
+            }
+        }
+        Err(err) => Err(map_hid_error(&err)),
+    }
+}
+
 #[async_trait]
 impl DeviceTransport for HidAdapter {
     fn descriptor(&self) -> &DeviceDescriptor {
@@ -169,11 +196,29 @@ impl DeviceTransport for HidAdapter {
         let report_size = self.config.report_size.max(64);
         let timeout = i32::try_from(timeout_ms).unwrap_or(self.config.read_timeout_ms.max(500));
         let dev_arc = Arc::clone(&self.device);
+        let tx = self.tx.clone();
 
         let mut guard = dev_arc.lock().await;
         let device = guard.take().ok_or(TransportError::NotConnected)?;
 
         let (result, device_back) = tokio::task::spawn_blocking(move || {
+            // Drain any stale unsolicited notifications already queued before transmitting.
+            for _ in 0..16 {
+                let mut drain_buf = vec![0u8; report_size + 1];
+                match device.read_timeout(&mut drain_buf, 0) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let pkt = if n == report_size + 1 && drain_buf[0] == 0x00 {
+                            drain_buf[1..].to_vec()
+                        } else {
+                            drain_buf.truncate(n);
+                            drain_buf
+                        };
+                        let _ = tx.send(pkt);
+                    }
+                }
+            }
+
             let write_res = if use_feature {
                 device
                     .send_feature_report(&data)
@@ -186,25 +231,35 @@ impl DeviceTransport for HidAdapter {
             };
             let res = match write_res {
                 Err(err) => Err(err),
-                Ok(()) => {
-                    let mut buf = vec![0u8; report_size];
-                    match device.read_timeout(&mut buf, timeout) {
-                        Ok(0) => Err(TransportError::Timeout {
-                            operation: "hid_read".to_string(),
-                        }),
-                        Ok(n) => {
-                            buf.truncate(n);
-                            Ok(buf)
-                        }
-                        Err(err) => Err(map_hid_error(&err)),
-                    }
-                }
+                Ok(()) => read_single_report(&device, report_size, timeout),
             };
             (res, device)
         })
         .await
         .map_err(|e| TransportError::IoFailure {
             detail: format!("HID transceive worker panicked: {e}"),
+        })?;
+
+        *guard = Some(device_back);
+        result
+    }
+
+    async fn read_next_packet(&self, timeout_ms: u64) -> Result<Vec<u8>, TransportError> {
+        self.ensure_open()?;
+        let report_size = self.config.report_size.max(64);
+        let timeout = i32::try_from(timeout_ms).unwrap_or(self.config.read_timeout_ms.max(500));
+        let dev_arc = Arc::clone(&self.device);
+
+        let mut guard = dev_arc.lock().await;
+        let device = guard.take().ok_or(TransportError::NotConnected)?;
+
+        let (result, device_back) = tokio::task::spawn_blocking(move || {
+            let res = read_single_report(&device, report_size, timeout);
+            (res, device)
+        })
+        .await
+        .map_err(|e| TransportError::IoFailure {
+            detail: format!("HID read_next_packet worker panicked: {e}"),
         })?;
 
         *guard = Some(device_back);

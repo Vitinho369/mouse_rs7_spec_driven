@@ -41,6 +41,30 @@ impl ProtocolCapabilityMatrix {
         }
     }
 
+    /// Real hardware matrix reflecting features experimentally `Proven` on `A8A5:2255` (2.4 GHz).
+    ///
+    /// USB (`A8A4:2255`), BLE, sensor/debounce, buttons, macros, and factory reset stay `Unimplemented`
+    /// per Constitution Principle IX until explicitly verified on physical hardware.
+    #[must_use]
+    pub const fn rs7_verified_24g() -> Self {
+        Self {
+            usb: TransportCapabilities::all_unimplemented(),
+            wireless_24g: TransportCapabilities {
+                battery_telemetry: SupportLevel::Proven,
+                read_device_config: SupportLevel::Proven,
+                dpi_stages: SupportLevel::Proven,
+                polling_rate: SupportLevel::Proven,
+                sensor_settings: SupportLevel::Unimplemented,
+                debounce: SupportLevel::Unimplemented,
+                button_mapping: SupportLevel::Proven,
+                macro_storage: SupportLevel::Unimplemented,
+                macro_execution: SupportLevel::Unimplemented,
+                factory_reset: SupportLevel::Unimplemented,
+            },
+            ble: TransportCapabilities::all_unimplemented(),
+        }
+    }
+
     /// Returns capability struct for a specific `ConnectionMode`.
     #[must_use]
     pub const fn for_mode(&self, mode: ConnectionMode) -> &TransportCapabilities {

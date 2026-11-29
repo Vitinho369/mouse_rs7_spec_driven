@@ -27,40 +27,51 @@ export class ProfilesPanel {
     const caps = state.session.descriptor?.capabilities;
     const resetSupported = isFeatureSupported(caps?.factory_reset);
 
-    // SyncStatus card
+    // Card 1: Profile & Synchronization State
     const syncCard = el("div", "card");
-    syncCard.appendChild(el("h2", "card-title", "Perfis, Sincronizacao e Restauracao de Fabrica"));
+    const syncHeader = el("div", "card-header-row");
+    const syncTitleStack = el("div", "card-title-stack");
+    syncTitleStack.appendChild(el("h2", "card-title", "Perfil Ativo e Sincronizacao"));
+    syncTitleStack.appendChild(
+      el(
+        "p",
+        "muted-note",
+        "O software preserva configuracoes locais e do mouse sem sobrescritas silenciosas.",
+      ),
+    );
+    syncHeader.appendChild(syncTitleStack);
+    syncCard.appendChild(syncHeader);
 
     const syncGrid = el("div", "kv-grid");
     const profileItem = el("div", "kv-item");
-    profileItem.appendChild(el("span", "kv-label", "Perfil Ativo"));
+    profileItem.appendChild(el("span", "kv-label", "Perfil Carregado"));
     profileItem.appendChild(
       el(
         "strong",
         "kv-value",
         state.profile
           ? `${state.profile.profile_name} (${state.profile.source_origin})`
-          : "Nenhum",
+          : "Nenhum perfil carregado",
       ),
     );
     syncGrid.appendChild(profileItem);
 
     const syncItem = el("div", "kv-item");
-    syncItem.appendChild(el("span", "kv-label", "Status de Sincronizacao"));
+    syncItem.appendChild(el("span", "kv-label", "Estado de Sincronizacao"));
     syncItem.appendChild(el("strong", "kv-value", formatSyncStatusLabel(state.sync_status)));
     syncGrid.appendChild(syncItem);
     syncCard.appendChild(syncGrid);
 
     if (state.sync_status === "Diverged") {
-      const reconRow = el("div", "actions-row");
+      const reconRow = el("div", "action-bar-sticky");
       reconRow.appendChild(
         el(
           "span",
           "muted-note",
-          "O software nunca sobrescreve configuracoes locais ou do mouse silenciosamente.",
+          "O perfil local difere do estado atual. Confirme se deseja manter o perfil local como referencia.",
         ),
       );
-      const keepBtn = el("button", "btn btn-secondary", "Manter Perfil Local (Confirmar)");
+      const keepBtn = el("button", "btn btn-primary", "Manter Perfil Local (Confirmar)");
       keepBtn.type = "button";
       keepBtn.addEventListener("click", async () => {
         await rs7Ipc.reconcileKeepLocal();
@@ -72,16 +83,23 @@ export class ProfilesPanel {
     }
     this.root.appendChild(syncCard);
 
-    // Import/Export card
+    // Card 2: Backup Import / Export
     const ioCard = el("div", "card");
-    ioCard.appendChild(el("h3", "card-subtitle", "Importar / Exportar Perfil (JSON e XML)"));
+    ioCard.appendChild(el("h3", "card-subtitle", "Backup de Perfil (Exportar e Importar)"));
+    ioCard.appendChild(
+      el(
+        "p",
+        "muted-note",
+        "Exporte ou restaure seu perfil completo (DPI, polling rate, botoes e macros) em formato JSON validado.",
+      ),
+    );
 
     const pathRow = el("div", "controls-row");
     const pathInput = document.createElement("input");
     pathInput.type = "text";
-    pathInput.className = "input-text";
+    pathInput.className = "input-text input-grow";
     pathInput.value = this.filePath;
-    pathInput.placeholder = "Caminho do arquivo .json ou .xml";
+    pathInput.placeholder = "Caminho do arquivo .json";
     pathInput.addEventListener("input", () => {
       this.filePath = pathInput.value;
     });
@@ -128,7 +146,7 @@ export class ProfilesPanel {
     const xmlBtn = el(
       "button",
       "btn btn-secondary",
-      "Exportar XML (Aguarda T060)",
+      "XML Legado (Unimplemented)",
     );
     xmlBtn.type = "button";
     xmlBtn.addEventListener("click", async () => {
@@ -137,7 +155,7 @@ export class ProfilesPanel {
         renderAlertBanner(
           this.alertEl,
           "warning",
-          `XML ainda nao implementado (depende T009/T060): ${res.error.message}`,
+          `Formato XML legado permanece Unimplemented nesta entrega: ${res.error.message}`,
         );
       }
     });
@@ -147,12 +165,25 @@ export class ProfilesPanel {
     ioCard.appendChild(this.alertEl);
     this.root.appendChild(ioCard);
 
-    // Factory reset card
-    const resetCard = el("div", "card");
+    // Card 3: Factory Reset (Danger zone)
+    const resetCard = el("div", "card card-danger");
     const resetHeader = el("div", "card-header-row");
-    resetHeader.appendChild(el("h3", "card-subtitle", "Restauracao de Fabrica (SC-010)"));
+    resetHeader.appendChild(el("h3", "card-subtitle", "Restauracao de Fabrica"));
     resetHeader.appendChild(createSupportBadge(caps?.factory_reset));
     resetCard.appendChild(resetHeader);
+    resetCard.appendChild(
+      el(
+        "p",
+        "muted-note",
+        resetSupported
+          ? "Restaura os valores padrao no transporte ativo. Exige confirmacao explicita."
+          : "Indisponivel no transporte ativo (Unimplemented); bloqueado para proteger o hardware.",
+      ),
+    );
+
+    const resetBar = el("div", "action-bar-sticky");
+    resetBar.style.borderTop = "none";
+    resetBar.style.paddingTop = "0";
 
     const confirmLabel = el("label", "checkbox-row");
     const confirmBox = document.createElement("input");
@@ -168,11 +199,11 @@ export class ProfilesPanel {
         "Confirmo que desejo restaurar as configuracoes padrao no transporte ativo.",
       ),
     );
-    resetCard.appendChild(confirmLabel);
+    resetBar.appendChild(confirmLabel);
 
     const resetBtn = el("button", "btn btn-danger", "Restaurar Padroes de Fabrica");
     resetBtn.type = "button";
-    resetBtn.disabled = !this.resetConfirmed;
+    resetBtn.disabled = !this.resetConfirmed || !resetSupported;
     resetBtn.addEventListener("click", async () => {
       const res = await rs7Ipc.restoreFactoryDefaults(this.resetConfirmed);
       if (!res.ok && res.error) {
@@ -191,7 +222,8 @@ export class ProfilesPanel {
         await this.callbacks.onStateChanged();
       }
     });
-    resetCard.appendChild(resetBtn);
+    resetBar.appendChild(resetBtn);
+    resetCard.appendChild(resetBar);
     this.root.appendChild(resetCard);
   }
 }

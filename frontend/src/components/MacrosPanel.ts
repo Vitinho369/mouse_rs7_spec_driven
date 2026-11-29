@@ -17,6 +17,8 @@ export interface MacrosPanelCallbacks {
   onStatusMessage: (severity: "info" | "warning" | "error", msg: string) => void;
 }
 
+const REPEAT_SUGGESTIONS = ["Once", "WhileHeld", "Toggle", "Count(3)"] as const;
+
 export class MacrosPanel {
   public readonly root: HTMLElement;
   private editorMacro: MacroDefinitionDto;
@@ -57,26 +59,28 @@ export class MacrosPanel {
 
     const card = el("div", "card");
     const header = el("div", "card-header-row");
-    header.appendChild(
-      el("h2", "card-title", `Editor e Executor de Macros (${macros.length}/${MAX_MACROS})`),
+    const titleStack = el("div", "card-title-stack");
+    titleStack.appendChild(
+      el("h2", "card-title", `Gerenciador de Macros (${macros.length} / ${MAX_MACROS})`),
     );
+    titleStack.appendChild(
+      el(
+        "p",
+        "muted-note",
+        "Crie, edite e organize sequencias de teclas e cliques com atraso em milissegundos (limite de 32 macros).",
+      ),
+    );
+    header.appendChild(titleStack);
+
     const badges = el("div", "badge-group");
     badges.appendChild(createSupportBadge(storageCap));
     badges.appendChild(createSupportBadge(execCap));
     header.appendChild(badges);
     card.appendChild(header);
 
-    card.appendChild(
-      el(
-        "p",
-        "muted-note",
-        "Armazenamento local ate 32 macros. Gravacao/execucao no hardware respeita os niveis Simulated/Proven vs. Unimplemented.",
-      ),
-    );
-
     const split = el("div", "macros-layout");
 
-    // Left: stored macros list
+    // Left column: stored macros
     const listCol = el("div", "macro-list-col");
     const capacity = canCreateMacro(macros.length);
     const newBtn = el("button", "btn btn-secondary", "Nova Macro");
@@ -96,8 +100,19 @@ export class MacrosPanel {
       listCol.appendChild(el("p", "error-inline", capacity.reason));
     }
 
+    const listScroll = el("div", "macro-list-scroll");
+    if (macros.length === 0) {
+      listScroll.appendChild(
+        el("p", "muted-note", "Nenhuma macro salva ainda. Use o editor ao lado para criar."),
+      );
+    }
+
     for (const m of macros) {
-      const item = el("div", "macro-item");
+      const isSelected = m.id === this.editorMacro.id;
+      const item = el(
+        "div",
+        isSelected ? "macro-item macro-item-selected" : "macro-item",
+      );
       const info = el("div", "macro-item-info");
       info.appendChild(el("strong", "", m.name));
       info.appendChild(
@@ -146,17 +161,27 @@ export class MacrosPanel {
       itemBtns.appendChild(delBtn);
 
       item.appendChild(itemBtns);
-      listCol.appendChild(item);
+      listScroll.appendChild(item);
     }
+    listCol.appendChild(listScroll);
     split.appendChild(listCol);
 
-    // Right: macro editor
+    // Right column: macro editor
     const editorCol = el("div", "macro-editor-col");
-    editorCol.appendChild(el("h3", "card-subtitle", "Definicao da Macro"));
+    editorCol.appendChild(el("h3", "card-subtitle", "Editor da Macro"));
+
+    const repeatDatalist = document.createElement("datalist");
+    repeatDatalist.id = "rs7-repeat-presets";
+    for (const r of REPEAT_SUGGESTIONS) {
+      const opt = document.createElement("option");
+      opt.value = r;
+      repeatDatalist.appendChild(opt);
+    }
+    editorCol.appendChild(repeatDatalist);
 
     const metaGrid = el("div", "form-grid");
     const idWrap = el("label", "field-col");
-    idWrap.appendChild(el("span", "field-label", "ID"));
+    idWrap.appendChild(el("span", "field-label", "Identificador (ID)"));
     const idInput = document.createElement("input");
     idInput.type = "text";
     idInput.className = "input-text";
@@ -168,7 +193,7 @@ export class MacrosPanel {
     metaGrid.appendChild(idWrap);
 
     const nameWrap = el("label", "field-col");
-    nameWrap.appendChild(el("span", "field-label", "Nome"));
+    nameWrap.appendChild(el("span", "field-label", "Nome da Macro"));
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.className = "input-text";
@@ -180,10 +205,11 @@ export class MacrosPanel {
     metaGrid.appendChild(nameWrap);
 
     const repeatWrap = el("label", "field-col");
-    repeatWrap.appendChild(el("span", "field-label", "Repeticao"));
+    repeatWrap.appendChild(el("span", "field-label", "Modo de Repeticao"));
     const repeatInput = document.createElement("input");
     repeatInput.type = "text";
     repeatInput.className = "input-text";
+    repeatInput.setAttribute("list", "rs7-repeat-presets");
     repeatInput.value = this.editorMacro.repeat_mode;
     repeatInput.placeholder = "Once | WhileHeld | Toggle | Count(3)";
     repeatInput.addEventListener("input", () => {
@@ -193,9 +219,12 @@ export class MacrosPanel {
     metaGrid.appendChild(repeatWrap);
     editorCol.appendChild(metaGrid);
 
+    editorCol.appendChild(el("span", "field-label", "Sequencia de Eventos"));
     const eventsBox = el("div", "events-list");
     this.editorMacro.events.forEach((ev, idx) => {
       const evRow = el("div", "event-row");
+      evRow.appendChild(el("span", "event-index", `#${idx + 1}`));
+
       const kindSel = document.createElement("select");
       kindSel.className = "input-select";
       const kinds: MacroEventKindDto[] = ["KeyDown", "KeyUp", "MouseDown", "MouseUp"];
@@ -214,6 +243,7 @@ export class MacrosPanel {
       const codeInput = document.createElement("input");
       codeInput.type = "text";
       codeInput.className = "input-text";
+      codeInput.placeholder = "Ex.: KeyE, Space, Left";
       codeInput.value = ev.code;
       codeInput.addEventListener("input", () => {
         ev.code = codeInput.value;
@@ -273,7 +303,7 @@ export class MacrosPanel {
         this.callbacks.onStatusMessage("error", res.error.message);
         return;
       }
-      renderAlertBanner(this.alertEl, "info", "Macro salva no banco com sucesso.");
+      renderAlertBanner(this.alertEl, "info", "Macro salva no perfil com sucesso.");
       this.callbacks.onStatusMessage("info", `Macro '${this.editorMacro.name}' salva.`);
       await this.callbacks.onStateChanged();
     });

@@ -180,3 +180,72 @@ async fn device_manager_handles_timeout_bad_checksum_and_disconnect_without_cras
         DeviceConnectionState::Disconnected
     );
 }
+
+#[tokio::test]
+async fn device_manager_prioritizes_real_hardware_over_simulated_usb() {
+    struct MockRealWireless(DeviceDescriptor, tokio::sync::broadcast::Sender<Vec<u8>>);
+
+    #[async_trait]
+    impl DeviceTransport for MockRealWireless {
+        fn descriptor(&self) -> &DeviceDescriptor {
+            &self.0
+        }
+        fn capabilities(&self) -> &TransportCapabilities {
+            &self.0.capabilities
+        }
+        async fn open(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+        async fn close(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn is_open(&self) -> bool {
+            true
+        }
+        async fn send_packet(&self, _frame: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+        async fn transceive(
+            &self,
+            _frame: &[u8],
+            _timeout_ms: u64,
+        ) -> Result<Vec<u8>, TransportError> {
+            Err(TransportError::Timeout {
+                operation: "mock".to_string(),
+            })
+        }
+        fn subscribe_notifications(&self) -> NotificationReceiver {
+            self.1.subscribe()
+        }
+    }
+
+    let manager = DeviceManager::new(Arc::new(SimulatedProtocolCodec::default()), None);
+    manager
+        .register_transport(Box::new(SimulatedDeviceTransport::new_usb()))
+        .await;
+    let (tx, _) = tokio::sync::broadcast::channel(8);
+    let real_desc = DeviceDescriptor {
+        device_id: "hid://rs7-24g/REAL_TEST".to_string(),
+        mode: ConnectionMode::Wireless24Ghz,
+        vendor_id: 0xA8A5,
+        product_id: 0x2255,
+        product_name: "USB Receiver (2.4 GHz)".to_string(),
+        firmware_version: None,
+        capabilities: TransportCapabilities::all_simulated(),
+    };
+    manager
+        .register_transport(Box::new(MockRealWireless(real_desc, tx)))
+        .await;
+
+    let scanned = manager.scan_devices().await.expect("scan succeeds");
+    assert_eq!(scanned[0].device_id, "hid://rs7-24g/REAL_TEST");
+
+    let snap = manager
+        .connect(None)
+        .await
+        .expect("auto connect selects real hardware");
+    assert_eq!(
+        snap.descriptor.expect("descriptor").device_id,
+        "hid://rs7-24g/REAL_TEST"
+    );
+}

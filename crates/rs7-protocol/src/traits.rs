@@ -1,4 +1,6 @@
-use rs7_domain::{ConnectionMode, ExecutionOrigin, FeatureId, SupportLevel, TransportError};
+use rs7_domain::{
+    ButtonSlot, ConnectionMode, ExecutionOrigin, FeatureId, SupportLevel, TransportError,
+};
 use serde::{Deserialize, Serialize};
 
 /// Pure checksum computation and verification contract.
@@ -37,6 +39,11 @@ pub enum ProtocolCommand {
         /// Stage values `(dpi, r, g, b)`.
         stages: Vec<(u16, u8, u8, u8)>,
     },
+    /// Configure polling rate (`125..=8000 Hz`, subject to mode capabilities).
+    SetPollingRate {
+        /// Polling rate in Hz.
+        polling_rate_hz: u16,
+    },
     /// Configure polling rate, LOD code, sensor flags, and debounce.
     SetPerformance {
         /// Polling rate in Hz.
@@ -52,10 +59,17 @@ pub enum ProtocolCommand {
         /// Debounce time in ms (`0..=20`).
         debounce_ms: u8,
     },
+    /// Read current 8-button keymap configuration stored on device (`0x08`).
+    ReadButtons,
     /// Configure physical button mappings (`(physical_id, action_code)`).
     SetButtonMappings {
         /// Pairs of physical button ID and abstract action code.
         slots: Vec<(u8, u16)>,
+    },
+    /// Configure complete typed 8-button mappings (`ButtonSlot` including `KeyCombo`/`Media`).
+    SetButtonProfile {
+        /// Complete list of `ButtonSlot` entries (`physical_id 1..=8`).
+        slots: Vec<ButtonSlot>,
     },
     /// Store or update a macro slot on device.
     SaveMacro {
@@ -81,8 +95,11 @@ impl ProtocolCommand {
             Self::QueryBattery => FeatureId::BatteryTelemetry,
             Self::ReadConfig => FeatureId::ReadDeviceConfig,
             Self::SetDpiStages { .. } => FeatureId::DpiStages,
+            Self::SetPollingRate { .. } => FeatureId::PollingRate,
             Self::SetPerformance { .. } => FeatureId::SensorSettings,
-            Self::SetButtonMappings { .. } => FeatureId::ButtonMapping,
+            Self::ReadButtons | Self::SetButtonMappings { .. } | Self::SetButtonProfile { .. } => {
+                FeatureId::ButtonMapping
+            }
             Self::SaveMacro { .. } => FeatureId::MacroStorage,
             Self::ExecuteMacro { .. } => FeatureId::MacroExecution,
             Self::RestoreFactoryDefaults => FeatureId::FactoryReset,
@@ -112,6 +129,11 @@ pub enum DecodedPacket {
         /// Raw snapshot payload bytes for higher layers.
         data: Vec<u8>,
     },
+    /// Read 8-button keymap snapshot payload (`32` bytes = `8 × 4 B` slots from `0x08`).
+    ButtonMapSnapshot {
+        /// Raw 32-byte keymap block (`slots[0..8]`).
+        data: Vec<u8>,
+    },
 }
 
 /// Pure, synchronous, I/O-free protocol codec contract.
@@ -134,4 +156,10 @@ pub trait ProtocolCodec: Send + Sync {
         mode: ConnectionMode,
         raw_bytes: &[u8],
     ) -> Result<DecodedPacket, TransportError>;
+
+    /// Returns true if an inbound packet is an unsolicited asynchronous notification
+    /// (such as RS7 `0xFA` telemetry/button event) rather than a command reply.
+    fn is_async_notification(&self, _raw_bytes: &[u8]) -> bool {
+        false
+    }
 }

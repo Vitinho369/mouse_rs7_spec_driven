@@ -39,7 +39,16 @@ export class InspectorPanel {
     this.root.replaceChildren();
     const card = el("div", "card");
     const header = el("div", "card-header-row");
-    header.appendChild(el("h2", "card-title", "Inspetor de Comunicacao"));
+    const titleStack = el("div", "card-title-stack");
+    titleStack.appendChild(el("h2", "card-title", "Inspetor de Comunicacao HID"));
+    titleStack.appendChild(
+      el(
+        "p",
+        "muted-note",
+        "Registro em tempo real de pacotes enviados e recebidos, origem de execucao e validacao de checksum.",
+      ),
+    );
+    header.appendChild(titleStack);
 
     const actions = el("div", "actions-row");
     const refreshBtn = el("button", "btn btn-secondary", "Atualizar");
@@ -61,40 +70,6 @@ export class InspectorPanel {
     header.appendChild(actions);
     card.appendChild(header);
 
-    // Filter controls
-    const filterRow = el("div", "controls-row");
-    filterRow.appendChild(
-      this.makeSelect(
-        ["All", "Outbound", "Inbound"],
-        this.directionFilter,
-        (val) => {
-          this.directionFilter = val as typeof this.directionFilter;
-          this.render();
-        },
-      ),
-    );
-    filterRow.appendChild(
-      this.makeSelect(
-        ["All", "Valid", "Invalid", "NotApplicable"],
-        this.checksumFilter,
-        (val) => {
-          this.checksumFilter = val as typeof this.checksumFilter;
-          this.render();
-        },
-      ),
-    );
-    filterRow.appendChild(
-      this.makeSelect(
-        ["All", "RealHardware", "Simulated"],
-        this.originFilter,
-        (val) => {
-          this.originFilter = val as typeof this.originFilter;
-          this.render();
-        },
-      ),
-    );
-    card.appendChild(filterRow);
-
     const filtered = this.entries.filter((entry) => {
       if (this.directionFilter !== "All" && entry.direction !== this.directionFilter) {
         return false;
@@ -114,6 +89,67 @@ export class InspectorPanel {
       return true;
     });
 
+    // Summary counters
+    const invalidCount = this.entries.filter(
+      (e) => typeof e.checksum_status !== "string",
+    ).length;
+    const realCount = this.entries.filter(
+      (e) => e.execution_mode === "RealHardware",
+    ).length;
+
+    const statsGrid = el("div", "kv-grid");
+    const statItems: [string, string][] = [
+      ["Total Registrado", `${this.entries.length} pacotes`],
+      ["Exibidos (Filtro)", `${filtered.length} pacotes`],
+      ["Hardware Real", `${realCount} pacotes`],
+      ["Checksum Invalido", `${invalidCount} pacotes`],
+    ];
+    for (const [k, v] of statItems) {
+      const box = el("div", "kv-item");
+      box.appendChild(el("span", "kv-label", k));
+      box.appendChild(el("strong", "kv-value", v));
+      statsGrid.appendChild(box);
+    }
+    card.appendChild(statsGrid);
+
+    // Labeled filter controls
+    const filterRow = el("div", "controls-row");
+    filterRow.appendChild(
+      this.makeLabeledSelect(
+        "Direcao",
+        ["All", "Outbound", "Inbound"],
+        this.directionFilter,
+        (val) => {
+          this.directionFilter = val as typeof this.directionFilter;
+          this.render();
+        },
+      ),
+    );
+    filterRow.appendChild(
+      this.makeLabeledSelect(
+        "Checksum",
+        ["All", "Valid", "Invalid", "NotApplicable"],
+        this.checksumFilter,
+        (val) => {
+          this.checksumFilter = val as typeof this.checksumFilter;
+          this.render();
+        },
+      ),
+    );
+    filterRow.appendChild(
+      this.makeLabeledSelect(
+        "Origem",
+        ["All", "RealHardware", "Simulated"],
+        this.originFilter,
+        (val) => {
+          this.originFilter = val as typeof this.originFilter;
+          this.render();
+        },
+      ),
+    );
+    card.appendChild(filterRow);
+
+    const scrollBox = el("div", "inspector-scroll");
     const table = document.createElement("table");
     table.className = "inspector-table";
     const thead = document.createElement("thead");
@@ -160,16 +196,20 @@ export class InspectorPanel {
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
-    card.appendChild(table);
+    scrollBox.appendChild(table);
+    card.appendChild(scrollBox);
 
     this.root.appendChild(card);
   }
 
-  private makeSelect(
+  private makeLabeledSelect(
+    labelText: string,
     options: string[],
     current: string,
     onChange: (value: string) => void,
-  ): HTMLSelectElement {
+  ): HTMLElement {
+    const wrap = el("label", "field-col");
+    wrap.appendChild(el("span", "field-label", labelText));
     const sel = document.createElement("select");
     sel.className = "input-select";
     for (const optVal of options) {
@@ -180,6 +220,7 @@ export class InspectorPanel {
     }
     sel.value = current;
     sel.addEventListener("change", () => onChange(sel.value));
-    return sel;
+    wrap.appendChild(sel);
+    return wrap;
   }
 }

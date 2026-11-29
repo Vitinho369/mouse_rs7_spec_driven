@@ -30,21 +30,43 @@ Foram inspecionados a documentação e o código-fonte de [morluto/rea](https://
 
 ---
 
-## 2. Checklist de Prontidão do Ambiente (`T006` — Bloqueada / Parcial)
+## 2. Checklist de Prontidão do Ambiente (`T006` — Concluída)
 
-Verificação executada no host Windows em `2026-11-27`:
+Verificação e validação final executadas no host Windows em `2026-11-28`:
 
-| Requisito de Ambiente | Estado Observado | Evidência / Caminho | Ação Necessária para Desbloqueio |
+| Requisito de Ambiente | Estado Observado | Versão / Caminho Verificado | Evidência / Observações |
 |---|---|---|---|
-| **Node.js compatível com REA** (`^22.23.4` / `>=24.22.1` / `>=26.12.1`) | **BLOQUEADO** | `C:\Program Files\nodejs\node.exe` (`v24.18.0`); `rea doctor --json` falhou com exit code 1 | Atualizar Node.js para `>= 24.22.1` (ou `22.23.4+`) sem contornar `runtime-admission.mjs`. |
-| **Pacote REA (`rea-agents`)** | **Instalado em cache** | `%LOCALAPPDATA%\npm-cache\_npx\af752b90495482d7\node_modules\rea-agents` (`v6.10.1`) | Re-executar `npx rea-agents doctor --json` após atualizar Node.js. |
-| **Java 64-bit (Ghidra)** | **Presente (JRE)** | `java version "21.0.11" 2026-04-21 LTS` (64-Bit Server VM) | Confirmar JDK 64-bit completo (`javac`/headers) exigido pelo Ghidra. |
-| **Ghidra (`GHIDRA_INSTALL_DIR`)** | **Ausente** | `ghidraRun` não encontrado no PATH nem em `C:\tools`, `Program Files`, `LOCALAPPDATA` | Instalar Ghidra compatível (ex.: 12.x) e definir `GHIDRA_INSTALL_DIR`. |
-| **USBPcap** | **Presente** | `C:\Program Files\USBPcap\USBPcapCMD.exe` encontrado | Pronto para gravação `.pcapng` USB. |
-| **Wireshark / `tshark` / `capinfos`** | **Ausente** | `tshark` e `capinfos` não encontrados | Instalar Wireshark (incluindo `tshark` e `capinfos` no PATH) para habilitar `TsharkCaptureProvider` e inspeção `.pcapng`. |
-| **Frida (`frida`)** | **Ausente** | `frida` não encontrado no ambiente | Instalar bindings `frida` (`17.23.2` ou Python/CLI) para instrumentação de `DeviceDriver.exe` em `T010`. |
-| **`hidapitester`** | **Ausente** | `hidapitester` não encontrado | Instalar `hidapitester` para validação experimental fora do driver original (`T014`). |
-| **Hardware RS7 físico** | **Não verificado nesta etapa** | Aguardando validação presencial nos modos USB, 2.4 GHz e BLE | Conectar em bancada apenas nas tarefas `T010`–`T014`. |
+| **Node.js & npm** | **PRONTO** | `node v26.13.1` (`C:\Program Files\nodejs\node.exe`), `npm 11.20.0` | Atende `>= 26.12.1` exigido por `rea-agents@6.10.1`. |
+| **Java (`JAVA_HOME`)** | **PRONTO (`JDK 25+` 64-bit)** | `JDK 25.0.5.1` (`C:\Program Files\Java\jdk-25.0.5.1`, 64-Bit Server VM) | `java -version` (`25.0.5.1 2026-11-17 LTS`), `javac 25.0.5.1` e `USER JAVA_HOME` apontando para `C:\Program Files\Java\jdk-25.0.5.1`. |
+| **Ghidra (`GHIDRA_INSTALL_DIR`)** | **PRONTO** | `Ghidra 12.2` (`C:\Users\georg\tools\ghidra_12.2_PUBLIC`) | `USER GHIDRA_INSTALL_DIR` configurado; `analyzeHeadless.bat` exibe usage completo e `decompile.exe` (`pe x86_64`) validado pelo REA. |
+| **REA CLI (`rea-agents`)** | **PRONTO** | `rea 6.10.1` (`C:\Users\georg\AppData\Roaming\npm\rea.cmd`) | `rea doctor --target "C:\Program Files (x86)\mouse RS7 1.2\DeviceDriver.exe" --provider ghidra --json` retornou **`"healthy": true`** (`exit code 0`). |
+| **Frida (Node + Python CLI)** | **PRONTO** | `frida 17.23.2` (`C:\Users\georg\AppData\Roaming\Python\Python312\Scripts\frida.exe` + `node_modules\frida\build\frida_binding.node`) | `frida --version` -> `17.23.2`; `rea list-frida-devices --json` retornou `exit code 0` (`local`, `socket`, `barebone`). |
+| **Wireshark / `tshark` / `capinfos` / `dumpcap`** | **PRONTO** | `4.6.10` (`C:\Users\georg\tools\wireshark\Wireshark\`) | `tshark -v`, `capinfos -v`, `dumpcap -v` e `rea inspect-pcap-client --json` (`verified`, `exit code 0`). |
+| **USBPcap** | **PRONTO** | `C:\Program Files\USBPcap\USBPcapCMD.exe` | `USBPcapCMD.exe -h` executado com `exit code 0`. |
+| **`hidapitester`** | **PRONTO** | `hidapitester v0.7` (`C:\Users\georg\tools\bin\hidapitester.exe`) | `hidapitester --list` funcional no host (observado `A8A5/2255: YJX-CHIP - USB Receiver`). |
+| **Ferramentas auxiliares PE nativas x86** | **DISPONÍVEL** | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x86\dumpbin.exe` | Complementar ao Ghidra 12.2 (`analyzeHeadless` + `decompile.exe`). |
+| **Ferramenta BLE (`T012`) / MCP opcional** | **Nota operacional** | `btmon` (Linux) / Bluetooth LE Explorer / nRF Connect (Windows) | Inspeção GATT BLE será acionada especificamente em `T012`; registro MCP (`rea setup --client antigravity`) é opcional quando o uso for via CLI `rea`. |
+
+### 2.1 Evidência Final do Diagnóstico (`2026-11-28`)
+
+1. **Comando executado (com variáveis de ambiente do escopo `User` atualizadas)**:
+   `rea doctor --target "C:\Program Files (x86)\mouse RS7 1.2\DeviceDriver.exe" --provider ghidra --json`
+2. **Código de saída**: `0` (`"healthy": true`).
+3. **Todos os 12 `scope_checks` aprovados (`"ok": true`, `"classification": "healthy"`)**:
+   - `node`: `26.13.1`
+   - `target`: `C:\Program Files (x86)\mouse RS7 1.2\DeviceDriver.exe`
+   - `ghidra`: `C:\Users\georg\tools\ghidra_12.2_PUBLIC`
+   - `ghidra-platform`: `win32`
+   - `ghidra-architecture`: `x64`
+   - `ghidra-installation`: `C:\Users\georg\tools\ghidra_12.2_PUBLIC\Ghidra\application.properties`
+   - `ghidra-version`: `12.2`
+   - `ghidra-headless`: `C:\Users\georg\tools\ghidra_12.2_PUBLIC\support\analyzeHeadless.bat`
+   - `ghidra-native_decompiler`: `decompile.exe reports pe x86_64, which matches win32/x64`
+   - `ghidra-java`: `25.0.5.1; 64-bit; JDK; C:\Program Files\Java\jdk-25.0.5.1; accepted a 64-bit full JDK 25 or newer`
+   - `ghidra-native_authority`: `Verified Windows native Job Object, private DACL, and reparse-safe handle controls; local NTFS/ReFS only.`
+   - `ghidra-temp_directory`: `REA created and deleted a file under the Ghidra session root C:\Users\georg\AppData\Local\Temp`
+4. **Nota sobre herança de ambiente na sessão atual**: Processos pai do Antigravity iniciados antes da instalação mantêm em memória o snapshot anterior (`JAVA_HOME=jdk-21.0.11`, `GHIDRA_INSTALL_DIR` vazio) até o reinício da IDE; enquanto isso, novas sessões de terminal ou comandos recarregando `[Environment]::GetEnvironmentVariable(..., 'User')` já utilizam integralmente `JDK 25.0.5.1`, `Ghidra 12.2` e o `PATH` completo.
+5. **Estado de `T006`**: **Concluída** em [tasks.md](file:///c:/Users/georg/OneDrive/Documentos/Engenharia%20de%20Software/mouse_rs7_spec_driven/specs/001-mouse-rs7-controller/tasks.md). Desbloqueadas para início imediato: **`T007`**, **`T012`** e (após `T010`) **`T011`**. Nenhuma tarefa `T007`–`T014` foi iniciada nesta execução.
 
 ---
 

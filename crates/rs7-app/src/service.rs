@@ -8,9 +8,11 @@ use rs7_config::{
 use rs7_domain::{
     ButtonAction, ButtonMapping, ButtonSlot, DeviceProfile, DpiConfiguration, DpiStage,
     ExecutionOrigin, FeatureId, LodLevel, PerformanceSettings, PollingRate, ProfileOrigin,
-    RgbColor, SyncStatus, TransportError,
+    RgbColor, SupportLevel, SyncStatus, TransportError,
 };
-use rs7_protocol::{ProtocolCodec, ProtocolCommand};
+use rs7_protocol::{
+    parse_rs7_button_snapshot, parse_rs7_config_snapshot, ProtocolCodec, ProtocolCommand,
+};
 use rs7_transport::{DeviceManagerPort, DeviceSnapshot, DeviceTransport, PacketInspectorSink};
 use tokio::sync::RwLock;
 
@@ -159,8 +161,23 @@ impl ApplicationService {
         inspector: Arc<PacketInspector>,
         repository: Option<LocalProfileRepository>,
     ) -> Self {
+        Self::with_real_and_sim_components(codec, None, inspector, repository)
+    }
+
+    /// Creates a complete `ApplicationService` supporting separate simulated (`sim://`) and real-hardware codecs.
+    #[must_use]
+    pub fn with_real_and_sim_components(
+        codec: Arc<dyn ProtocolCodec>,
+        real_codec: Option<Arc<dyn ProtocolCodec>>,
+        inspector: Arc<PacketInspector>,
+        repository: Option<LocalProfileRepository>,
+    ) -> Self {
         let sink: Arc<dyn PacketInspectorSink> = inspector.clone();
-        let device_manager = Arc::new(DeviceManager::new(Arc::clone(&codec), Some(sink.clone())));
+        let device_manager = Arc::new(DeviceManager::with_codecs(
+            Arc::clone(&codec),
+            real_codec,
+            Some(sink.clone()),
+        ));
 
         let mut profile = default_local_workspace_profile();
         if let Some(repo) = &repository {
@@ -282,7 +299,87 @@ impl ApplicationService {
             .connect(device_id)
             .await
             .map_err(|err| ApiErrorDto::from(&err))?;
+
+        if let Some(ref desc) = snap.descriptor {
+            if !desc.device_id.starts_with("sim://") {
+                let raw_cfg = self.device_manager.last_config_snapshot();
+                let raw_btn = self.device_manager.last_button_snapshot();
+                if raw_cfg.is_some() || raw_btn.is_some() {
+                    self.reconcile_hardware_snapshots(raw_cfg.as_deref(), raw_btn.as_deref())
+                        .await;
+                }
+            }
+        }
+
         Ok(DeviceSessionSnapshotDto::from(snap))
+    }
+
+    async fn reconcile_hardware_snapshots(&self, raw_cfg: Option<&[u8]>, raw_btn: Option<&[u8]>) {
+        let hw_perf = raw_cfg.and_then(|raw| {
+            let hw_cfg = parse_rs7_config_snapshot(raw).ok()?;
+            let stages: Vec<DpiStage> = hw_cfg
+                .stages
+                .iter()
+                .enumerate()
+                .map(|(idx, &(dpi, r, g, b))| DpiStage {
+                    index: u8::try_from(idx + 1).unwrap_or(6),
+                    dpi,
+                    color_rgb: RgbColor { r, g, b },
+                    enabled: true,
+                })
+                .collect();
+            let hw_dpi = DpiConfiguration::new(stages, hw_cfg.active_stage_index).ok()?;
+            let hw_rate = PollingRate::try_from(hw_cfg.polling_rate_hz).ok()?;
+            Some((hw_dpi, hw_rate))
+        });
+
+        let hw_buttons = raw_btn.and_then(|raw| parse_rs7_button_snapshot(raw).ok());
+        if hw_perf.is_none() && hw_buttons.is_none() {
+            return;
+        }
+        if *self.has_pending_changes.read().await {
+            return;
+        }
+
+        let has_saved_disk = self
+            .repository
+            .as_ref()
+            .and_then(|r| r.load_active().ok())
+            .flatten()
+            .is_some();
+
+        let mut profile = self.profile.write().await;
+        let perf_matches = hw_perf.as_ref().map_or(true, |(dpi, rate)| {
+            profile.dpi == *dpi && profile.performance.polling_rate_hz == *rate
+        });
+        let btn_matches = hw_buttons
+            .as_ref()
+            .map_or(true, |btns| profile.buttons == *btns);
+        if perf_matches && btn_matches {
+            self.device_manager.set_sync_status(SyncStatus::InSync);
+            return;
+        }
+
+        if !has_saved_disk || profile.source_origin == ProfileOrigin::HardwareRead {
+            if let Some((hw_dpi, hw_rate)) = hw_perf {
+                profile.dpi = hw_dpi;
+                profile.performance.polling_rate_hz = hw_rate;
+            }
+            if let Some(hw_btns) = hw_buttons {
+                profile.buttons = hw_btns;
+            }
+            profile.source_origin = ProfileOrigin::HardwareRead;
+            self.device_manager.set_sync_status(SyncStatus::InSync);
+            self.device_manager.emit_notification(
+                "info",
+                "Configuracao lida do hardware",
+                format!(
+                    "Carregados {} estagios DPI, {} Hz e 8 botoes do Mouse RS7.",
+                    profile.dpi.stages.len(),
+                    profile.performance.polling_rate_hz.as_hz()
+                ),
+            );
+        }
     }
 
     /// Disconnects the currently active transport while preserving local profile state.
@@ -351,22 +448,40 @@ impl ApplicationService {
         dto: PerformanceSettingsDto,
     ) -> Result<ApplyOutcomeDto, ApiErrorDto> {
         let domain_perf = performance_from_dto(&dto).map_err(|err| ApiErrorDto::from(&err))?;
-        let outcome = self
-            .device_manager
-            .dispatch_command(ProtocolCommand::SetPerformance {
+        let active_caps = self.device_manager.active_capabilities();
+        let polling_only = active_caps.as_ref().is_some_and(|caps| {
+            matches!(caps.sensor_settings, SupportLevel::Unimplemented)
+                && !matches!(caps.polling_rate, SupportLevel::Unimplemented)
+        });
+
+        let command = if polling_only {
+            ProtocolCommand::SetPollingRate {
+                polling_rate_hz: domain_perf.polling_rate_hz.as_hz(),
+            }
+        } else {
+            ProtocolCommand::SetPerformance {
                 polling_rate_hz: domain_perf.polling_rate_hz.as_hz(),
                 lod_code: lod_to_protocol_code(domain_perf.lod),
                 motion_sync: domain_perf.motion_sync,
                 angle_snap: domain_perf.angle_snap,
                 ripple_control: domain_perf.ripple_control,
                 debounce_ms: domain_perf.debounce_ms,
-            })
+            }
+        };
+
+        let outcome = self
+            .device_manager
+            .dispatch_command(command)
             .await
             .map_err(|err| ApiErrorDto::from(&err))?;
 
         {
             let mut profile = self.profile.write().await;
-            profile.performance = domain_perf;
+            if polling_only {
+                profile.performance.polling_rate_hz = domain_perf.polling_rate_hz;
+            } else {
+                profile.performance = domain_perf;
+            }
             profile.source_origin = ProfileOrigin::LocalSaved;
             self.persist_profile(&profile)?;
         }
@@ -406,15 +521,27 @@ impl ApplicationService {
             }
         }
 
-        let pairs = domain_buttons
-            .slots
-            .iter()
-            .map(|s| (s.physical_id, button_action_to_code(&s.action)))
-            .collect();
+        let use_typed_profile = self
+            .device_manager
+            .active_capabilities()
+            .is_some_and(|c| matches!(c.button_mapping, SupportLevel::Proven));
+
+        let command = if use_typed_profile {
+            ProtocolCommand::SetButtonProfile {
+                slots: domain_buttons.slots.to_vec(),
+            }
+        } else {
+            let pairs = domain_buttons
+                .slots
+                .iter()
+                .map(|s| (s.physical_id, button_action_to_code(&s.action)))
+                .collect();
+            ProtocolCommand::SetButtonMappings { slots: pairs }
+        };
 
         let outcome = self
             .device_manager
-            .dispatch_command(ProtocolCommand::SetButtonMappings { slots: pairs })
+            .dispatch_command(command)
             .await
             .map_err(|err| ApiErrorDto::from(&err))?;
 

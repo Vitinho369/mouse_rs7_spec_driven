@@ -14,6 +14,8 @@ const SIM_CMD_SET_BUTTONS: u8 = 0x05;
 const SIM_CMD_SAVE_MACRO: u8 = 0x06;
 const SIM_CMD_EXEC_MACRO: u8 = 0x07;
 const SIM_CMD_FACTORY_RESET: u8 = 0x08;
+const SIM_CMD_SET_POLLING_RATE: u8 = 0x09;
+const SIM_CMD_READ_BUTTONS: u8 = 0x0A;
 const SIM_EVT_BATTERY_REPORT: u8 = 0x81;
 const SIM_RSP_ACK: u8 = 0x82;
 const SIM_RSP_CONFIG: u8 = 0x83;
@@ -141,6 +143,11 @@ impl ProtocolCodec for SimulatedProtocolCodec {
                 }
                 (SIM_CMD_SET_DPI, "SimSetDpiStages", buf)
             }
+            ProtocolCommand::SetPollingRate { polling_rate_hz } => (
+                SIM_CMD_SET_POLLING_RATE,
+                "SimSetPollingRate",
+                polling_rate_hz.to_le_bytes().to_vec(),
+            ),
             ProtocolCommand::SetPerformance {
                 polling_rate_hz,
                 lod_code,
@@ -158,6 +165,7 @@ impl ProtocolCodec for SimulatedProtocolCodec {
                 buf.push(debounce_ms);
                 (SIM_CMD_SET_PERF, "SimSetPerformance", buf)
             }
+            ProtocolCommand::ReadButtons => (SIM_CMD_READ_BUTTONS, "SimReadButtons", Vec::new()),
             ProtocolCommand::SetButtonMappings { slots } => {
                 let mut buf = vec![slots.len() as u8];
                 for (id, action) in slots {
@@ -165,6 +173,13 @@ impl ProtocolCodec for SimulatedProtocolCodec {
                     buf.extend_from_slice(&action.to_le_bytes());
                 }
                 (SIM_CMD_SET_BUTTONS, "SimSetButtonMappings", buf)
+            }
+            ProtocolCommand::SetButtonProfile { slots } => {
+                let mut buf = vec![slots.len() as u8];
+                for slot in slots {
+                    buf.push(slot.physical_id);
+                }
+                (SIM_CMD_SET_BUTTONS, "SimSetButtonProfile", buf)
             }
             ProtocolCommand::SaveMacro { slot_index, events } => {
                 let mut buf = vec![slot_index, events.len() as u8];

@@ -134,6 +134,16 @@ pub trait DeviceTransport: Send + Sync {
     /// Sends a frame and awaits a correlated response before `timeout_ms`.
     async fn transceive(&self, frame: &[u8], timeout_ms: u64) -> Result<Vec<u8>, TransportError>;
 
+    /// Reads the next queued inbound packet without transmitting a new frame.
+    ///
+    /// Used when an unsolicited asynchronous notification precedes the expected
+    /// response in an underlying HID input queue.
+    async fn read_next_packet(&self, _timeout_ms: u64) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Timeout {
+            operation: "read_next_packet".to_string(),
+        })
+    }
+
     /// Subscribes to asynchronous inbound packets/notifications (e.g. battery).
     fn subscribe_notifications(&self) -> NotificationReceiver;
 }

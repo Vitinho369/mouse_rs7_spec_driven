@@ -35,10 +35,24 @@ struct DispatchContext {
     snapshot: Arc<RwLock<DeviceSnapshot>>,
     battery: Arc<RwLock<BatteryState>>,
     codec: Arc<dyn ProtocolCodec>,
+    real_codec: Option<Arc<dyn ProtocolCodec>>,
+    last_config_snapshot: Arc<RwLock<Option<Vec<u8>>>>,
+    last_button_snapshot: Arc<RwLock<Option<Vec<u8>>>>,
     inspector: Option<Arc<dyn PacketInspectorSink>>,
     session_tx: broadcast::Sender<DeviceSessionSnapshotDto>,
     battery_tx: broadcast::Sender<BatteryStateDto>,
     notification_tx: broadcast::Sender<AppNotificationDto>,
+}
+
+impl DispatchContext {
+    fn codec_for(&self, device_id: &str) -> &Arc<dyn ProtocolCodec> {
+        if !device_id.starts_with("sim://") {
+            if let Some(real) = &self.real_codec {
+                return real;
+            }
+        }
+        &self.codec
+    }
 }
 
 /// Coordinates device discovery, priority selection (`USB > 2.4G > BLE`),
@@ -52,6 +66,9 @@ pub struct DeviceManager {
     battery: Arc<RwLock<BatteryState>>,
     sync_status: RwLock<SyncStatus>,
     codec: Arc<dyn ProtocolCodec>,
+    real_codec: Option<Arc<dyn ProtocolCodec>>,
+    last_config_snapshot: Arc<RwLock<Option<Vec<u8>>>>,
+    last_button_snapshot: Arc<RwLock<Option<Vec<u8>>>>,
     inspector: Option<Arc<dyn PacketInspectorSink>>,
     poll_interval: Duration,
     bg_tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -67,6 +84,16 @@ impl DeviceManager {
         codec: Arc<dyn ProtocolCodec>,
         inspector: Option<Arc<dyn PacketInspectorSink>>,
     ) -> Self {
+        Self::with_codecs(codec, None, inspector)
+    }
+
+    /// Creates a `DeviceManager` supporting separate simulated (`sim://`) and real-hardware codecs.
+    #[must_use]
+    pub fn with_codecs(
+        codec: Arc<dyn ProtocolCodec>,
+        real_codec: Option<Arc<dyn ProtocolCodec>>,
+        inspector: Option<Arc<dyn PacketInspectorSink>>,
+    ) -> Self {
         let (session_tx, _) = broadcast::channel(64);
         let (battery_tx, _) = broadcast::channel(64);
         let (notification_tx, _) = broadcast::channel(64);
@@ -77,6 +104,9 @@ impl DeviceManager {
             battery: Arc::new(RwLock::new(BatteryState::new())),
             sync_status: RwLock::new(SyncStatus::LocalOnly),
             codec,
+            real_codec,
+            last_config_snapshot: Arc::new(RwLock::new(None)),
+            last_button_snapshot: Arc::new(RwLock::new(None)),
             inspector,
             poll_interval: PROVISIONAL_BATTERY_POLL_INTERVAL,
             bg_tasks: Mutex::new(Vec::new()),
@@ -84,6 +114,33 @@ impl DeviceManager {
             battery_tx,
             notification_tx,
         }
+    }
+
+    /// Returns the raw configuration payload captured from the latest `ReadConfig` response.
+    #[must_use]
+    pub fn last_config_snapshot(&self) -> Option<Vec<u8>> {
+        self.last_config_snapshot
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Returns the raw 32-byte keymap block captured from the latest `ReadButtons` response.
+    #[must_use]
+    pub fn last_button_snapshot(&self) -> Option<Vec<u8>> {
+        self.last_button_snapshot
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Returns the active transport's declared capabilities, if connected.
+    #[must_use]
+    pub fn active_capabilities(&self) -> Option<rs7_domain::TransportCapabilities> {
+        self.snapshot
+            .read()
+            .ok()
+            .and_then(|s| s.descriptor.as_ref().map(|d| d.capabilities.clone()))
     }
 
     /// Overrides the provisional polling cadence (primarily for tests).
@@ -108,6 +165,30 @@ impl DeviceManager {
         for transport in transports {
             candidates.push(Arc::new(Mutex::new(transport)));
         }
+    }
+
+    /// Refreshes non-simulated hardware transport candidates while leaving `sim://` transports intact.
+    pub async fn refresh_real_transports(&self, real_transports: Vec<Box<dyn DeviceTransport>>) {
+        if self.is_connected().await {
+            return;
+        }
+        let mut candidates = self.candidates.lock().await;
+        let mut retained = Vec::new();
+        for cand in candidates.drain(..) {
+            let is_sim = cand
+                .lock()
+                .await
+                .descriptor()
+                .device_id
+                .starts_with("sim://");
+            if is_sim {
+                retained.push(cand);
+            }
+        }
+        for transport in real_transports {
+            retained.push(Arc::new(Mutex::new(transport)));
+        }
+        *candidates = retained;
     }
 
     /// Subscribes to `device://connection-changed` snapshot updates.
@@ -209,6 +290,9 @@ impl DeviceManager {
             snapshot: Arc::clone(&self.snapshot),
             battery: Arc::clone(&self.battery),
             codec: Arc::clone(&self.codec),
+            real_codec: self.real_codec.clone(),
+            last_config_snapshot: Arc::clone(&self.last_config_snapshot),
+            last_button_snapshot: Arc::clone(&self.last_button_snapshot),
             inspector: self.inspector.clone(),
             session_tx: self.session_tx.clone(),
             battery_tx: self.battery_tx.clone(),
@@ -221,16 +305,18 @@ impl DeviceManager {
         active: &SharedTransport,
         command: ProtocolCommand,
     ) -> Result<CommandOutcome, TransportError> {
-        let (mode, has_write) = {
+        let (device_id, mode, has_write) = {
             let guard = active.lock().await;
             (
+                guard.descriptor().device_id.clone(),
                 guard.descriptor().mode,
                 guard.capabilities().has_write_control(),
             )
         };
 
+        let codec = ctx.codec_for(&device_id);
         let feature = command.feature_id();
-        let support = ctx.codec.support_for(mode, feature);
+        let support = codec.support_for(mode, feature);
         if matches!(support, SupportLevel::Unimplemented) {
             let err = TransportError::UnimplementedProtocolFeature { feature };
             Self::notify_error(ctx, &err);
@@ -243,7 +329,7 @@ impl DeviceManager {
             return Err(err);
         }
 
-        let frame = ctx.codec.encode_command(mode, command)?;
+        let frame = codec.encode_command(mode, command)?;
         Self::record_packet(
             &ctx.inspector,
             PacketDirection::Outbound,
@@ -262,7 +348,7 @@ impl DeviceManager {
                 .await
         };
 
-        let raw_rsp = match transceive_res {
+        let mut raw_rsp = match transceive_res {
             Ok(bytes) => bytes,
             Err(err) => {
                 Self::record_packet(
@@ -280,7 +366,50 @@ impl DeviceManager {
             }
         };
 
-        match ctx.codec.decode_packet(mode, &raw_rsp) {
+        // Skip unsolicited asynchronous notifications (e.g. RS7 `AA FA ...` battery/DPI events)
+        // that may arrive between request write and response read on the shared HID input endpoint.
+        for _ in 0..8 {
+            if !codec.is_async_notification(&raw_rsp) {
+                break;
+            }
+            if let Ok(async_decoded) = codec.decode_packet(mode, &raw_rsp) {
+                Self::record_packet(
+                    &ctx.inspector,
+                    PacketDirection::Inbound,
+                    mode,
+                    Some("AsyncNotification".to_string()),
+                    raw_rsp,
+                    ChecksumStatus::Valid,
+                    frame.origin,
+                    format!("Async notification during transceive: {async_decoded:?}"),
+                );
+                if let DecodedPacket::BatteryReport {
+                    percentage,
+                    is_charging,
+                } = async_decoded
+                {
+                    Self::record_battery_sample_and_emit(
+                        &ctx.battery,
+                        &ctx.battery_tx,
+                        percentage,
+                        is_charging,
+                    );
+                }
+            }
+            let next_res = {
+                let guard = active.lock().await;
+                guard.read_next_packet(DEFAULT_TRANSCEIVE_TIMEOUT_MS).await
+            };
+            raw_rsp = match next_res {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    Self::record_recoverable_error_with_ctx(ctx, &err);
+                    return Err(err);
+                }
+            };
+        }
+
+        match codec.decode_packet(mode, &raw_rsp) {
             Ok(decoded) => {
                 Self::record_packet(
                     &ctx.inspector,
@@ -292,17 +421,29 @@ impl DeviceManager {
                     frame.origin,
                     format!("Decoded response: {decoded:?}"),
                 );
-                if let DecodedPacket::BatteryReport {
-                    percentage,
-                    is_charging,
-                } = decoded
-                {
-                    Self::record_battery_sample_and_emit(
-                        &ctx.battery,
-                        &ctx.battery_tx,
+                match &decoded {
+                    DecodedPacket::BatteryReport {
                         percentage,
                         is_charging,
-                    );
+                    } => {
+                        Self::record_battery_sample_and_emit(
+                            &ctx.battery,
+                            &ctx.battery_tx,
+                            *percentage,
+                            *is_charging,
+                        );
+                    }
+                    DecodedPacket::ConfigSnapshot { data } => {
+                        if let Ok(mut guard) = ctx.last_config_snapshot.write() {
+                            *guard = Some(data.clone());
+                        }
+                    }
+                    DecodedPacket::ButtonMapSnapshot { data } => {
+                        if let Ok(mut guard) = ctx.last_button_snapshot.write() {
+                            *guard = Some(data.clone());
+                        }
+                    }
+                    _ => {}
                 }
                 Ok(CommandOutcome {
                     accepted: true,
@@ -438,7 +579,12 @@ impl DeviceManagerPort for DeviceManager {
             let guard = cand.lock().await;
             list.push(guard.descriptor().clone());
         }
-        list.sort_by_key(|d| d.mode.priority_rank());
+        list.sort_by_key(|d| {
+            (
+                u8::from(d.device_id.starts_with("sim://")),
+                d.mode.priority_rank(),
+            )
+        });
         Ok(list)
     }
 
@@ -446,28 +592,29 @@ impl DeviceManagerPort for DeviceManager {
         self.stop_background_tasks().await;
 
         let candidates = self.candidates.lock().await.clone();
-        let mut ranked: Vec<(u8, String, SharedTransport)> = Vec::new();
+        let mut ranked: Vec<(u8, u8, String, SharedTransport)> = Vec::new();
         for cand in candidates {
             let guard = cand.lock().await;
             let desc = guard.descriptor();
             ranked.push((
+                u8::from(desc.device_id.starts_with("sim://")),
                 desc.mode.priority_rank(),
                 desc.device_id.clone(),
                 Arc::clone(&cand),
             ));
         }
-        ranked.sort_by_key(|(rank, _, _)| *rank);
+        ranked.sort_by_key(|(is_sim, rank, _, _)| (*is_sim, *rank));
 
         let selected = match device_id {
             Some(wanted) => ranked
                 .into_iter()
-                .find(|(_, id, _)| id == wanted)
-                .map(|(_, _, c)| c)
+                .find(|(_, _, id, _)| id == wanted)
+                .map(|(_, _, _, c)| c)
                 .ok_or(TransportError::DeviceNotFound)?,
             None => ranked
                 .into_iter()
                 .next()
-                .map(|(_, _, c)| c)
+                .map(|(_, _, _, c)| c)
                 .ok_or(TransportError::DeviceNotFound)?,
         };
 
@@ -537,14 +684,53 @@ impl DeviceManagerPort for DeviceManager {
         }
 
         // Non-destructive initial sync state (`data-model.md §2.2`): never overwrites local/hardware silently.
+        if let Ok(mut guard) = self.last_config_snapshot.write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.last_button_snapshot.write() {
+            *guard = None;
+        }
         let new_sync = match descriptor.capabilities.read_device_config {
             SupportLevel::Proven | SupportLevel::Simulated => SyncStatus::Diverged,
             SupportLevel::Unimplemented => SyncStatus::UnverifiedHardwareState,
         };
         self.set_sync_status(new_sync);
 
+        // On real hardware, fetch initial config (`0x0E`), button map (`0x08`), and battery (`0x30`).
+        if !descriptor.device_id.starts_with("sim://") {
+            let init_ctx = self.dispatch_context();
+            if !matches!(
+                descriptor.capabilities.read_device_config,
+                SupportLevel::Unimplemented
+            ) {
+                let _ =
+                    Self::execute_command_inner(&init_ctx, &selected, ProtocolCommand::ReadConfig)
+                        .await;
+            }
+            if !matches!(
+                descriptor.capabilities.button_mapping,
+                SupportLevel::Unimplemented
+            ) {
+                let _ =
+                    Self::execute_command_inner(&init_ctx, &selected, ProtocolCommand::ReadButtons)
+                        .await;
+            }
+            if !matches!(
+                descriptor.capabilities.battery_telemetry,
+                SupportLevel::Unimplemented
+            ) {
+                let _ = Self::execute_command_inner(
+                    &init_ctx,
+                    &selected,
+                    ProtocolCommand::QueryBattery,
+                )
+                .await;
+            }
+        }
+
         // Spawn non-blocking notification receiver task updating battery & inspector.
         let mode = descriptor.mode;
+        let notif_device_id = descriptor.device_id.clone();
         let notif_ctx = self.dispatch_context();
         let origin = if matches!(
             descriptor.capabilities.battery_telemetry,
@@ -556,7 +742,10 @@ impl DeviceManagerPort for DeviceManager {
         };
         let notif_handle = tokio::spawn(async move {
             while let Ok(bytes) = notif_rx.recv().await {
-                match notif_ctx.codec.decode_packet(mode, &bytes) {
+                match notif_ctx
+                    .codec_for(&notif_device_id)
+                    .decode_packet(mode, &bytes)
+                {
                     Ok(decoded) => {
                         Self::record_packet(
                             &notif_ctx.inspector,
@@ -654,6 +843,12 @@ impl DeviceManagerPort for DeviceManager {
         if let Ok(mut bat) = self.battery.write() {
             bat.mark_unavailable();
             let _ = self.battery_tx.send(battery_to_dto(&bat));
+        }
+        if let Ok(mut guard) = self.last_config_snapshot.write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.last_button_snapshot.write() {
+            *guard = None;
         }
         self.set_sync_status(SyncStatus::LocalOnly);
         self.emit_notification(

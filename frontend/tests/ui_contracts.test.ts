@@ -182,3 +182,27 @@ test("Macro validation enforces 32-macro limit and event/delay constraints (SC-0
   };
   assert.ok(validateMacroDefinition(invalidMacro).length >= 3);
 });
+
+test("ButtonsPanel keeps Back/Forward labels and physical side-slot hints aligned", () => {
+  const buttonsPanelPath = path.join(FRONTEND_ROOT, "src", "components", "ButtonsPanel.ts");
+  const src = fs.readFileSync(buttonsPanelPath, "utf8");
+  assert.match(src, /value:\s*"Forward",\s*label:\s*"Avancar \(Forward\)"/);
+  assert.match(src, /value:\s*"Back",\s*label:\s*"Voltar \(Back\)"/);
+  assert.match(src, /4:\s*\{\s*title:\s*"Botao 4",\s*hint:\s*"Lateral traseiro \(Voltar\)"/);
+  assert.match(src, /5:\s*\{\s*title:\s*"Botao 5",\s*hint:\s*"Lateral frontal \(Avancar\)"/);
+});
+
+test("Apply buttons reset isApplying before state refresh and re-render in finally on error", () => {
+  for (const file of ["ButtonsPanel.ts", "PerformancePanel.ts"]) {
+    const src = fs.readFileSync(path.join(FRONTEND_ROOT, "src", "components", file), "utf8");
+    const resetIdx = src.indexOf("this.isApplying = false;\r\n        await this.callbacks.onStateChanged();");
+    const resetLfIdx = src.indexOf("this.isApplying = false;\n        await this.callbacks.onStateChanged();");
+    const resetPerfIdx = src.indexOf("this.isApplying = false;\r\n      await this.callbacks.onStateChanged();");
+    const resetPerfLfIdx = src.indexOf("this.isApplying = false;\n      await this.callbacks.onStateChanged();");
+    assert.ok(
+      resetIdx >= 0 || resetLfIdx >= 0 || resetPerfIdx >= 0 || resetPerfLfIdx >= 0,
+      `${file} must reset isApplying=false before onStateChanged()`,
+    );
+    assert.match(src, /if \(this\.isApplying\) \{\s*this\.isApplying = false;\s*this\.render\(state\);\s*\}/);
+  }
+});

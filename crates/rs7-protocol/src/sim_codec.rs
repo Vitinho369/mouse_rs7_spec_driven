@@ -19,6 +19,7 @@ const SIM_CMD_READ_BUTTONS: u8 = 0x0A;
 const SIM_EVT_BATTERY_REPORT: u8 = 0x81;
 const SIM_RSP_ACK: u8 = 0x82;
 const SIM_RSP_CONFIG: u8 = 0x83;
+const SIM_RSP_BUTTONS: u8 = 0x84;
 
 /// Deterministic 16-bit XOR+Sum checksum used **exclusively** by the offline simulator.
 ///
@@ -100,6 +101,12 @@ impl SimulatedProtocolCodec {
     #[must_use]
     pub fn encode_simulated_config_snapshot(&self, data: &[u8]) -> Vec<u8> {
         self.build_frame(SIM_RSP_CONFIG, data)
+    }
+
+    /// Encodes a simulated inbound 8-button keymap snapshot frame.
+    #[must_use]
+    pub fn encode_simulated_button_snapshot(&self, data: &[u8]) -> Vec<u8> {
+        self.build_frame(SIM_RSP_BUTTONS, data)
     }
 
     fn build_frame(&self, tag: u8, payload: &[u8]) -> Vec<u8> {
@@ -257,6 +264,9 @@ impl ProtocolCodec for SimulatedProtocolCodec {
                 })
             }
             SIM_RSP_CONFIG => Ok(DecodedPacket::ConfigSnapshot {
+                data: payload.to_vec(),
+            }),
+            SIM_RSP_BUTTONS => Ok(DecodedPacket::ButtonMapSnapshot {
                 data: payload.to_vec(),
             }),
             other => Err(TransportError::MalformedPacket {

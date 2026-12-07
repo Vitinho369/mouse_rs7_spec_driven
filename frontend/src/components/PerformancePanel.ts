@@ -40,6 +40,7 @@ export class PerformancePanel {
   private readonly pending = new PendingChangesTracker();
   private validationAlert: HTMLElement;
   private isApplying = false;
+  private applyErrorMessage: string | null = null;
 
   constructor(private readonly callbacks: PerformancePanelCallbacks) {
     this.root = el("section", "panel-stack");
@@ -477,6 +478,7 @@ export class PerformancePanel {
     revertBtn.type = "button";
     revertBtn.disabled = !this.pending.isPending() || this.isApplying;
     revertBtn.addEventListener("click", () => {
+      this.applyErrorMessage = null;
       this.pending.markApplied();
       this.callbacks.onPendingChange(false);
       void rs7Ipc.setPendingChanges(false);
@@ -513,7 +515,9 @@ export class PerformancePanel {
       ...validateDpiConfiguration(dpi),
       ...validatePerformanceSettings(perf),
     ];
-    if (validationErrors.length > 0) {
+    if (this.applyErrorMessage) {
+      renderAlertBanner(this.validationAlert, "error", this.applyErrorMessage);
+    } else if (validationErrors.length > 0) {
       renderAlertBanner(this.validationAlert, "error", validationErrors.join(" "));
     } else if (!dpiSupported && !pollingSupported) {
       renderAlertBanner(
@@ -533,6 +537,7 @@ export class PerformancePanel {
   }
 
   private markDirty(): void {
+    this.applyErrorMessage = null;
     this.pending.markDirty();
     this.callbacks.onPendingChange(true);
     void rs7Ipc.setPendingChanges(true);
@@ -554,22 +559,23 @@ export class PerformancePanel {
     }
 
     this.isApplying = true;
+    this.applyErrorMessage = null;
     this.render(state);
 
     try {
       const dpiRes = await rs7Ipc.applyDpiConfig(dpi);
       if (!dpiRes.ok) {
         const msg = dpiRes.error?.message ?? "Falha ao aplicar DPI.";
+        this.applyErrorMessage = msg;
         this.callbacks.onStatusMessage("error", msg);
-        renderAlertBanner(this.validationAlert, "error", msg);
         return;
       }
 
       const perfRes = await rs7Ipc.applyPerformanceConfig(perf);
       if (!perfRes.ok) {
         const msg = perfRes.error?.message ?? "Falha ao aplicar desempenho.";
+        this.applyErrorMessage = msg;
         this.callbacks.onStatusMessage("error", msg);
-        renderAlertBanner(this.validationAlert, "error", msg);
         return;
       }
 
@@ -580,9 +586,17 @@ export class PerformancePanel {
         ? `DPI e desempenho aplicados com sucesso (${origin}).`
         : `DPI e Polling Rate aplicados com sucesso (${origin}).`;
       this.callbacks.onStatusMessage("info", note);
-      await this.callbacks.onStateChanged();
-    } finally {
       this.isApplying = false;
+      await this.callbacks.onStateChanged();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.applyErrorMessage = msg;
+      this.callbacks.onStatusMessage("error", msg);
+    } finally {
+      if (this.isApplying) {
+        this.isApplying = false;
+        this.render(state);
+      }
     }
   }
 }

@@ -31,13 +31,20 @@ pub async fn scan_devices(
     include_simulated: bool,
 ) -> IpcResult<Vec<DeviceDescriptorDto>> {
     let caps = rs7_protocol::ProtocolCapabilityMatrix::rs7_verified_24g().wireless_24g;
-    if let Ok(real_transports) = rs7_adapter_hid::discover_rs7_transports(&caps) {
-        service
-            .0
-            .device_manager()
-            .refresh_real_transports(real_transports)
-            .await;
+    let mut real_transports = rs7_adapter_hid::discover_rs7_transports(&caps).unwrap_or_default();
+    if let Ok(Ok(mut ble_transports)) = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        rs7_adapter_ble::discover_ble_transports(std::time::Duration::from_millis(300)),
+    )
+    .await
+    {
+        real_transports.append(&mut ble_transports);
     }
+    service
+        .0
+        .device_manager()
+        .refresh_real_transports(real_transports)
+        .await;
     into_response(service.0.scan_devices(include_simulated).await)
 }
 

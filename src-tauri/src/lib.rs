@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rs7_adapter_ble as _; // Composition hook reserved for `T032` once Phase 2 `T012` confirms BLE GATT.
+use rs7_adapter_ble::discover_ble_transports;
 use rs7_adapter_hid::{discover_rs7_transports, HidAdapter, HidEndpointConfig};
 use rs7_app::{ApplicationService, PacketInspector, SimulationFaultDto};
 use rs7_config::LocalProfileRepository;
@@ -150,6 +150,16 @@ async fn register_initial_transports(service: &ApplicationService, registry: &Si
     let caps = ProtocolCapabilityMatrix::rs7_verified_24g().wireless_24g;
     if let Ok(real_transports) = discover_rs7_transports(&caps) {
         for transport in real_transports {
+            service.register_transport(transport).await;
+        }
+    }
+    if let Ok(Ok(ble_transports)) = tokio::time::timeout(
+        Duration::from_millis(500),
+        discover_ble_transports(Duration::from_millis(300)),
+    )
+    .await
+    {
+        for transport in ble_transports {
             service.register_transport(transport).await;
         }
     }

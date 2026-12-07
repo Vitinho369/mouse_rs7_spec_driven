@@ -7,7 +7,10 @@ use async_trait::async_trait;
 use rs7_domain::{
     ConnectionMode, DeviceDescriptor, FeatureId, TransportCapabilities, TransportError,
 };
-use rs7_protocol::{ChecksumStrategy, ProtocolCodec, SimulatedProtocolCodec, XorSum16Checksum};
+use rs7_protocol::{
+    ChecksumStrategy, ProtocolCodec, SimulatedProtocolCodec, XorSum16Checksum,
+    RS7_DEFAULT_BUTTON_BLOCK,
+};
 use rs7_transport::{DeviceTransport, NotificationReceiver};
 use tokio::sync::broadcast;
 
@@ -253,13 +256,15 @@ impl DeviceTransport for SimulatedDeviceTransport {
             guard.push(frame.to_vec());
         }
 
-        let mut rsp = if frame.get(1) == Some(&0x01) {
-            self.codec.encode_simulated_battery_event(
+        let mut rsp = match frame.get(1).copied() {
+            Some(0x01) => self.codec.encode_simulated_battery_event(
                 85,
                 self.descriptor.mode == ConnectionMode::UsbWired,
-            )
-        } else {
-            self.codec.encode_simulated_ack(true, "SimulatedAck")
+            ),
+            Some(0x0A) => self
+                .codec
+                .encode_simulated_button_snapshot(&RS7_DEFAULT_BUTTON_BLOCK),
+            _ => self.codec.encode_simulated_ack(true, "SimulatedAck"),
         };
         if matches!(fault, SimulationFault::InvalidChecksumResponse) && !rsp.is_empty() {
             let last = rsp.len() - 1;

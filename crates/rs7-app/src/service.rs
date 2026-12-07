@@ -76,11 +76,11 @@ pub fn default_local_workspace_profile() -> DeviceProfile {
             },
             ButtonSlot {
                 physical_id: 4,
-                action: ButtonAction::Forward,
+                action: ButtonAction::Back,
             },
             ButtonSlot {
                 physical_id: 5,
-                action: ButtonAction::Back,
+                action: ButtonAction::Forward,
             },
             ButtonSlot {
                 physical_id: 6,
@@ -88,11 +88,11 @@ pub fn default_local_workspace_profile() -> DeviceProfile {
             },
             ButtonSlot {
                 physical_id: 7,
-                action: ButtonAction::Disabled,
+                action: ButtonAction::ScrollUp,
             },
             ButtonSlot {
                 physical_id: 8,
-                action: ButtonAction::Disabled,
+                action: ButtonAction::ScrollDown,
             },
         ])
         .expect("default local workspace buttons valid"),
@@ -544,6 +544,38 @@ impl ApplicationService {
             .dispatch_command(command)
             .await
             .map_err(|err| ApiErrorDto::from(&err))?;
+
+        // Verify persistence on real hardware by reading back `0x08` after `0x09`.
+        if use_typed_profile {
+            self.device_manager
+                .dispatch_command(ProtocolCommand::ReadButtons)
+                .await
+                .map_err(|err| ApiErrorDto::from(&err))?;
+            let raw_btn =
+                self.device_manager
+                    .last_button_snapshot()
+                    .ok_or_else(|| ApiErrorDto {
+                        code: ApiErrorCode::IoFailure,
+                        message: "Leitura de verificacao (0x08) nao retornou bloco de botoes."
+                            .to_string(),
+                        recoverable: true,
+                        preserved_local_state: true,
+                    })?;
+            let readback = parse_rs7_button_snapshot(&raw_btn).map_err(|err| ApiErrorDto {
+                code: ApiErrorCode::IoFailure,
+                message: format!("Falha ao interpretar leitura de verificacao (0x08): {err}"),
+                recoverable: true,
+                preserved_local_state: true,
+            })?;
+            if readback != domain_buttons {
+                return Err(ApiErrorDto {
+                    code: ApiErrorCode::IoFailure,
+                    message: "O hardware nao persistiu o novo mapeamento de botoes na leitura de verificacao (0x08).".to_string(),
+                    recoverable: true,
+                    preserved_local_state: true,
+                });
+            }
+        }
 
         {
             let mut profile = self.profile.write().await;

@@ -1,0 +1,9 @@
+# Mouse RS7 Controller - Linux udev rules for non-root /dev/hidraw* access (T069)
+# Install to: /etc/udev/rules.d/99-mouse-rs7.rules
+# Reload with: sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Mouse RS7 2.4 GHz Wireless Dongle (A8A5:2255) - Proven subset
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="a8a5", ATTRS{idProduct}=="2255", MODE="0660", TAG+="uaccess"
+
+# Mouse RS7 Wired USB (A8A4:2255) - Pending Phase 2 dynamic USB capture (T010)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="a8a4", ATTRS{idProduct}=="2255", MODE="0660", TAG+="uaccess"

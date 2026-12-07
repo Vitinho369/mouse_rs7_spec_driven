@@ -54,19 +54,19 @@ const PHYSICAL_SLOT_META: Record<
   },
   4: {
     title: "Botao 4",
-    hint: "Lateral frontal",
-    pinX: 46,
-    pinY: 162,
-    anchorX: 93,
-    anchorY: 162,
-  },
-  5: {
-    title: "Botao 5",
-    hint: "Lateral traseiro",
+    hint: "Lateral traseiro (Voltar)",
     pinX: 46,
     pinY: 208,
     anchorX: 93,
     anchorY: 204,
+  },
+  5: {
+    title: "Botao 5",
+    hint: "Lateral frontal (Avancar)",
+    pinX: 46,
+    pinY: 162,
+    anchorX: 93,
+    anchorY: 162,
   },
   6: {
     title: "Botao 6",
@@ -119,6 +119,7 @@ export class ButtonsPanel {
   private alertEl: HTMLElement;
   private selectedSlotId = 1;
   private isApplying = false;
+  private applyErrorMessage: string | null = null;
 
   constructor(private readonly callbacks: ButtonsPanelCallbacks) {
     this.root = el("section", "panel-stack");
@@ -300,7 +301,9 @@ export class ButtonsPanel {
     card.appendChild(workspace);
 
     const validationErrors = validateButtonMapping(this.draft, macroIds);
-    if (validationErrors.length > 0) {
+    if (this.applyErrorMessage) {
+      renderAlertBanner(this.alertEl, "error", this.applyErrorMessage);
+    } else if (validationErrors.length > 0) {
       renderAlertBanner(this.alertEl, "error", validationErrors.join(" "));
     } else if (!supported) {
       renderAlertBanner(
@@ -338,6 +341,7 @@ export class ButtonsPanel {
     revertBtn.type = "button";
     revertBtn.disabled = !this.pending.isPending() || this.isApplying;
     revertBtn.addEventListener("click", () => {
+      this.applyErrorMessage = null;
       this.pending.markApplied();
       this.callbacks.onPendingChange(false);
       void rs7Ipc.setPendingChanges(false);
@@ -358,13 +362,14 @@ export class ButtonsPanel {
         return;
       }
       this.isApplying = true;
+      this.applyErrorMessage = null;
       this.render(state);
       try {
         const res = await rs7Ipc.applyButtonMappings(this.draft);
         if (!res.ok) {
           const msg = res.error?.message ?? "Falha ao aplicar mapeamento de botoes.";
+          this.applyErrorMessage = msg;
           this.callbacks.onStatusMessage("error", msg);
-          renderAlertBanner(this.alertEl, "error", msg);
           return;
         }
         this.pending.markApplied();
@@ -373,9 +378,17 @@ export class ButtonsPanel {
           "info",
           `Mapeamento de botoes aplicado (${res.data?.execution_origin ?? "Simulated"}).`,
         );
-        await this.callbacks.onStateChanged();
-      } finally {
         this.isApplying = false;
+        await this.callbacks.onStateChanged();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.applyErrorMessage = msg;
+        this.callbacks.onStatusMessage("error", msg);
+      } finally {
+        if (this.isApplying) {
+          this.isApplying = false;
+          this.render(state);
+        }
       }
     });
     actions.appendChild(applyBtn);
@@ -507,6 +520,7 @@ export class ButtonsPanel {
   }
 
   private markDirty(): void {
+    this.applyErrorMessage = null;
     this.pending.markDirty();
     this.callbacks.onPendingChange(true);
     void rs7Ipc.setPendingChanges(true);
